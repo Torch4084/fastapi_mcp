@@ -1,4 +1,4 @@
-from typing import Any, Dict
+from typing import Any, Dict, Set
 
 
 def get_single_param_type_from_schema(param_schema: Dict[str, Any]) -> str:
@@ -27,6 +27,19 @@ def resolve_schema_references(schema_part: Dict[str, Any], reference_schema: Dic
     Returns:
         The schema with references resolved
     """
+    return _resolve_schema_references(schema_part, reference_schema, set())
+
+
+def _resolve_schema_references(
+    schema_part: Dict[str, Any], reference_schema: Dict[str, Any], resolving_refs: Set[str]
+) -> Dict[str, Any]:
+    """
+    Recursive helper for resolve_schema_references.
+
+    resolving_refs contains the references that are currently being expanded further up the call stack.
+    It is used to stop expanding self-referencing (recursive) schemas: once a reference is already being
+    resolved, it is left as a $ref, which preserves the schema's meaning without recursing forever.
+    """
     # Make a copy to avoid modifying the input schema
     schema_part = schema_part.copy()
 
@@ -34,24 +47,28 @@ def resolve_schema_references(schema_part: Dict[str, Any], reference_schema: Dic
     if "$ref" in schema_part:
         ref_path = schema_part["$ref"]
         # Standard OpenAPI references are in the format "#/components/schemas/ModelName"
-        if ref_path.startswith("#/components/schemas/"):
+        if ref_path.startswith("#/components/schemas/") and ref_path not in resolving_refs:
             model_name = ref_path.split("/")[-1]
             if "components" in reference_schema and "schemas" in reference_schema["components"]:
                 if model_name in reference_schema["components"]["schemas"]:
-                    # Replace with the resolved schema
-                    ref_schema = reference_schema["components"]["schemas"][model_name].copy()
-                    # Remove the $ref key and merge with the original schema
-                    schema_part.pop("$ref")
-                    schema_part.update(ref_schema)
+                    # Replace with the resolved schema, keeping track that this reference is being expanded
+                    resolving_refs.add(ref_path)
+                    try:
+                        schema_part.pop("$ref")
+                        schema_part.update(reference_schema["components"]["schemas"][model_name].copy())
+                        return _resolve_schema_references(schema_part, reference_schema, resolving_refs)
+                    finally:
+                        resolving_refs.remove(ref_path)
 
     # Recursively resolve references in all dictionary values
     for key, value in schema_part.items():
         if isinstance(value, dict):
-            schema_part[key] = resolve_schema_references(value, reference_schema)
+            schema_part[key] = _resolve_schema_references(value, reference_schema, resolving_refs)
         elif isinstance(value, list):
             # Only process list items that are dictionaries since only they can contain refs
             schema_part[key] = [
-                resolve_schema_references(item, reference_schema) if isinstance(item, dict) else item for item in value
+                _resolve_schema_references(item, reference_schema, resolving_refs) if isinstance(item, dict) else item
+                for item in value
             ]
 
     return schema_part

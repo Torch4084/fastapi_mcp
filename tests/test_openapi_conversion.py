@@ -1,5 +1,8 @@
+from typing import List, Literal, Optional, Union
+
 from fastapi import FastAPI
 from fastapi.openapi.utils import get_openapi
+from pydantic import BaseModel
 import mcp.types as types
 
 from fastapi_mcp.openapi.convert import convert_openapi_to_mcp_tools
@@ -118,6 +121,49 @@ def test_describe_all_responses(complex_fastapi_app: FastAPI):
     assert "422" in all_desc
 
     assert all_desc.count("400") >= success_desc.count("400")
+
+
+def test_recursive_schema_references():
+    """Self-referencing models must not cause infinite recursion when resolving schema references (#287)."""
+
+    class ComparisonFilter(BaseModel):
+        type: Literal["eq", "ne", "gt", "lt"]
+        key: str
+        value: str
+
+    class CompoundFilter(BaseModel):
+        type: Literal["and", "or"]
+        filters: List[Union[ComparisonFilter, "CompoundFilter"]]
+
+    CompoundFilter.model_rebuild()
+
+    class SearchRequest(BaseModel):
+        query: str
+        filters: Optional[Union[ComparisonFilter, CompoundFilter]] = None
+
+    app = FastAPI()
+
+    @app.post("/search")
+    async def search(request: SearchRequest):
+        return {"status": "ok"}
+
+    openapi_schema = get_openapi(
+        title=app.title,
+        version=app.version,
+        openapi_version=app.openapi_version,
+        description=app.description,
+        routes=app.routes,
+    )
+
+    tools, operation_map = convert_openapi_to_mcp_tools(openapi_schema)
+
+    assert len(tools) == 1
+    assert len(operation_map) == 1
+
+    properties = tools[0].inputSchema["properties"]
+
+    assert "query" in properties
+    assert "filters" in properties
 
 
 def test_schema_utils():
